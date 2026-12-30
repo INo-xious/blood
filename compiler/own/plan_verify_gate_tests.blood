@@ -1527,6 +1527,42 @@ test "own plan gate: a consuming for over linear items takes each one and gives 
     assert gate_linear("fn t(move fds: Vec<Fd>) { for f in move fds { let _ = shut(move f); break } }", ".t")? == "own:linear_not_consumed"
 }
 
+/// Buffers of linear values, beside the fields a call writes while it borrows one element.
+priv const GATE_SHELF: str = """
+trait Discard {}
+fn std.lin_push<T: ?Discard>(mut b: buf<T>, move x: T) = @intrinsic("buf_push")
+linear struct Shelf { fds: buf<Fd>, conns: buf<Conn>, more: buf<Fd>, text: buf<u8>, at: u64 }
+fn read(f: Fd, mut out: buf<u8>) -> u64 { std.buf_truncate<u8>(mut out, 0u64); f.n }
+fn both(a: Fd, b: Fd, mut out: buf<u8>) -> u64 { std.buf_truncate<u8>(mut out, 0u64); a.n + b.n }
+fn note(name: str, mut out: buf<u8>) -> u64 { std.buf_truncate<u8>(mut out, 0u64); std.text.len(name) }
+fn bump(f: Fd, mut n: u64) -> u64 { n = n + f.n; n }
+fn wipe(mut out: buf<u8>) -> u64 { std.buf_truncate<u8>(mut out, 0u64); 1u64 }
+fn late(f: Fd, n: u64, mut out: buf<u8>) -> u64 { std.buf_truncate<u8>(mut out, 0u64); f.n + n }
+fn grow(f: Fd, mut fds: buf<Fd>) -> u64 { std.lin_push<Fd>(mut fds, open(2u64)); f.n }
+fn clear(f: Fd, mut s: Shelf) -> u64 { std.buf_truncate<u8>(mut s.text, 0u64); f.n }
+"""
+
+priv fn gate_shelf(call: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, blood.cfg.WriteGap } {
+    gate_linear_count_closed("${GATE_SHELF}fn t(mut s: Shelf) -> u64 { $call }", ".t")?
+}
+
+/// An element of plain bits used to be read out whenever a later argument wrote the same local,
+/// which left a second owner of it for `OwnRule.LinearAtExit` to find.
+test "own plan gate: a buffer's linear element is lent where it lies beside a mut argument, and refused only when the call writes that buffer" {
+    for call in [
+        "read(s.fds[0u64], mut s.text)",
+        "both(s.fds[0u64], s.fds[1u64], mut s.text)",
+        "note(s.conns[0u64].name, mut s.text)",
+        "bump(s.fds[s.at], mut s.at)",
+        "grow(s.fds[0u64], mut s.more)",
+        "late(s.fds[0u64], wipe(mut s.text), mut s.text)",
+        "clear(s.fds[0u64], mut s)",
+    ] {
+        assert "$call: ${gate_shelf(call)?}" == "$call: ok 0"
+    }
+    assert gate_shelf("grow(s.fds[0u64], mut s.fds)")? == "own:aliased_call_arguments"
+}
+
 /// Destructuring: whether a pattern takes its value apart on every path was guessed from the
 /// graph (no branch, switch or operator over a read of the root), so an arm with a literal, an
 /// or-pattern or a text test read as a pattern that can miss, and the match was refused as

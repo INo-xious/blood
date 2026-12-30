@@ -434,6 +434,25 @@ priv fn v_operand_stays(s: State, args: Vec<CArg>, idx: u64, k: u32, end: CMark)
     !(v_alias_root(s, local) is Option.Some(at) && at != local && v_later_mutates(s, args, idx, at))
 }
 
+/// Whether forming operand `k` reads a buffer element with a linear part. Reading that element out
+/// would make a second owner of it, so it is lent where it lies whatever follows: ownership checking
+/// knows the fields of a local, and refuses a later operand that writes the buffer.
+priv fn v_linear_element(env: Env, mut s: State, k: u32) -> bool fails { blood.Unsupported } {
+    loop (cur: u32 = k, steps: u64 = 0) {
+        if steps >= s.vals.len() || cur.to_u64() >= s.vals.len() { break false }
+        match s.vals[cur.to_u64()].shape {
+            .Get { buffer, .. } => {
+                let elem = v_ty(s, cur)
+                if ref_linear(env, mut s, elem, site(v_origin(s, cur)))? { break true }
+                continue(buffer, steps + 1)
+            }
+            .Project { base, .. } => continue(base, steps + 1)
+            .Use { place, copy: false, .. } => continue(place, steps + 1)
+            _ => break false
+        }
+    }
+}
+
 /// Opens the gap an operand's forming goes into when code follows it: called right after the
 /// operand is checked, unless it is the last or already a temp.
 pub fn v_arg_gap(mut s: State, mut a: CArg, last: bool) fails { blood.Unsupported } {
@@ -485,7 +504,8 @@ pub fn v_operands(env: Env, mut s: State, args: Vec<CArg>, forming: VForming, fi
         let gap = a.gap
         if gap is Option.Some((entry, _)) { s.b.at = Option.Some(entry) } else { s.b.at = saved }
         v_at_val(mut s, k)
-        let can_read = forming is VForming.Read && a.access is blood.Binder.View && v_operand_stays(s, args, idx, k, end)
+        let can_read = forming is VForming.Read && a.access is blood.Binder.View
+            && (v_operand_stays(s, args, idx, k, end) || v_linear_element(env, mut s, k)?)
         let arg_forming = if can_read { VForming.Read } else { VForming.Hold }
         let lent: Option<u32> = if a.access is blood.Binder.Move { Option.None } else { v_lent(env, s, k) }
         let how = if a.access is blood.Binder.Mut { blood.cfg.Use.Mut } else { blood.cfg.Use.View }
