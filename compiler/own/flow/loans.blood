@@ -50,7 +50,8 @@ priv fn flow_parents(mut loans: LoanTable, loan: blood.cfg.LoanId, bits: Vec<u64
 }
 /// Closes `loans.parent_words` over rows reachable from `seeds` (assuming rows outside `seeds`
 /// were already transitively closed, as after `flow_parents`), skipping untouched rows and zero
-/// words. Returns the rows that gained at least one bit, ascending.
+/// words. Returns the rows that gained at least one bit, ascending. A block adds edges to few
+/// loans, so each row is asked only about the words of those (`live`), not about every loan.
 priv fn flow_close_parents_from(mut loans: LoanTable, seeds: Vec<blood.cfg.LoanId>) -> Vec<blood.cfg.LoanId> {
     let n = loans.metas.len()
     let w = (n + 63) / 64
@@ -89,23 +90,20 @@ priv fn flow_close_parents_from(mut loans: LoanTable, seeds: Vec<blood.cfg.LoanI
     } else {
         let dirty = Vec.filled(w, 0u64)
         let next_dirty = Vec.filled(w, 0u64)
-        let has_dirty = false
+        let live: Vec<u64> = []
         for s in seeds {
             let si = blood.Ordinal.index(s)
-            if si < n {
-                own_set(mut dirty, 0, si)
-                has_dirty = true
-            }
+            if si < n { own_set(mut dirty, 0, si) }
         }
-        while has_dirty {
-            has_dirty = false
+        for k in 0..w { if dirty[k] != 0 { live.push(k) } }
+        while live.len() > 0 {
             for k in 0..w { next_dirty[k] = 0u64 }
             for l in 0..n {
                 let base = l * w
                 let lw = l >> 6
                 let lmask = ~(1u64 << (l & 63))
                 let grew = false
-                for wi in 0..w {
+                for wi in live {
                     let hit = loans.parent_words[base + wi] & dirty[wi]
                     while hit != 0 {
                         let p = (wi << 6) + hit.trailing_zeros()
@@ -123,11 +121,14 @@ priv fn flow_close_parents_from(mut loans: LoanTable, seeds: Vec<blood.cfg.LoanI
                 if grew {
                     row_changed[l] = true
                     next_dirty[lw] = next_dirty[lw] | (1u64 << (l & 63))
-                    has_dirty = true
                     any_changed = true
                 }
             }
-            for k in 0..w { dirty[k] = next_dirty[k] }
+            live.clear()
+            for k in 0..w {
+                dirty[k] = next_dirty[k]
+                if dirty[k] != 0 { live.push(k) }
+            }
         }
     }
     if !any_changed { return [] }
