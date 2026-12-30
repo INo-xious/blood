@@ -197,6 +197,12 @@ priv fn provide_name_kind(env: Env, mut s: State, e: std.meta.Expr) -> (Vec<bloo
             }
             ([t.path], false, Option.Some(e))
         }
+        // A step of the layer that fails leaves through the `provide` itself, so the `?` a failing
+        // call takes elsewhere is refused. What it is written on is judged first.
+        std.meta.ExprNode.Propagate { value } => {
+            let _ = provide_name_kind(env, mut s, value)?
+            fail reject(at, blood.Code.ServiceWiring, [blood.DiagArg.Word { text: "`provide` passes a layer's failure on by itself: write this item without the `?`" }])
+        }
         _ => fail missing(at, blood.Construct.Provide)
     }
 }

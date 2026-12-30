@@ -1075,6 +1075,34 @@ test "a provide item with type arguments is refused, not read as the bare provid
     assert std.text.contains(why, "`provide` item")
 }
 
+/// What the check says of `provide { ITEM } { .. }` in a function that may fail with what `Dial` fails with.
+priv fn pv_item_verdict(item: str) -> str fails { blood.drive.CloseFault, NotFound, blood.Unsupported, blood.Rejected, blood.eval.Gap } {
+    let src = """
+namespace t
+service S { fn get() -> u64 }
+struct Down {}
+fn dial(ok: bool) -> u64 fails { Down } { if ok { 7 } else { fail Down {} } }
+layer Dial(ok: bool): S fails { Down } { let n: u64 = dial(ok)?; fn get() -> u64 { n } }
+layer Fixed: S { fn get() -> u64 { 1 } }
+fn go() -> u64 fails { Down } { provide { $item } { S.get() } }
+"""
+    try { let _ = check_k2_link([], src, "t.go")?; "accepted" } catch {
+        blood.drive.CloseFault.Check { fault } => match fault.why {
+            .Rejected { diags } if diags.len() != 0 => "${blood.code_name(diags[0].code)}: ${cs_diag_text(diags[0])}"
+            .Unsupported { gap } => "unsupported ${blood.feature_name(gap.feature)}"
+            _ => "check: ${fault.item}"
+        }
+        _ => ?
+    }
+}
+
+test "issue 2585: a provide item takes no `?`, and what stands before one is judged first" {
+    assert pv_item_verdict("Dial(true)")? == "accepted"
+    let refused = "service_wiring: `provide` passes a layer's failure on by itself: write this item without the `?`"
+    for item in ["Dial(true)?", "S = Dial(true)?", "Fixed?"] { assert pv_item_verdict(item)? == refused }
+    assert pv_item_verdict("Dial()?")?.starts_with("argument_arity_mismatch")
+}
+
 /// The load builds a bundle's signature before check: a member's type arguments must not fall
 /// through the `Def { target }` match and sign the bare layer.
 test "a bundle member with type arguments is refused, not read as the bare layer" {
